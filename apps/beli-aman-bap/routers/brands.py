@@ -196,7 +196,7 @@ async def get_product(slug: str, product_slug: str) -> dict:
 # ----- Payouts & Fulfillment (vibe-admin) -----
 
 
-ALLOWED_PAYMENT_PROVIDERS = {"xendit", "sento", "dipay", "oy", "midtrans"}
+ALLOWED_PAYMENT_PROVIDERS = {"xendit", "sento", "dipay", "oy", "midtrans", "duitku"}
 
 
 class BankAccountIn(BaseModel):
@@ -415,6 +415,14 @@ async def put_payouts(
         ).limit(1))).scalar_one_or_none()
         if pending:
             raise HTTPException(409, "Outstanding Midtrans payments require reconciliation before configuration changes")
+        from datetime import datetime, timezone
+        from models.duitku_invoice import DuitkuInvoice
+        open_duitku = (await db.execute(select(DuitkuInvoice.id).where(
+            DuitkuInvoice.brand_id == brand.id, DuitkuInvoice.status.in_(("creating", "ready")),
+            DuitkuInvoice.expires_at > datetime.now(timezone.utc),
+        ).limit(1))).scalar_one_or_none()
+        if open_duitku:
+            raise HTTPException(409, "A Duitku payment is still open; wait until it is paid or expires")
 
     # --- payout bank accounts: delete → create/update → set active ---
     existing = {a.id: a for a in await _brand_accounts(db, brand.id)}
@@ -520,6 +528,13 @@ async def put_payouts(
                 resolve_config(None, settings)
             except ValueError:
                 raise HTTPException(422, "Midtrans is not configured by platform operator") from None
+        if normalized_pp == "duitku":
+            from config import settings
+            from services.duitku_client import resolve_config
+            try:
+                resolve_config(settings)
+            except ValueError:
+                raise HTTPException(422, "Duitku is not configured by platform operator") from None
         if normalized_pp == "dipay":
             from services.dipay_client import DipayError, resolve_config
             try:

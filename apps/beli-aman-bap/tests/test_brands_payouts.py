@@ -293,6 +293,7 @@ def client():
     from models.brand import Brand
     from models.payout_bank_account import PayoutBankAccount
     from models.midtrans_payment import MidtransPaymentLink
+    from models.duitku_invoice import DuitkuInvoice
     from models.profile import BeliAmanProfile
     from models.store_membership import StoreMembership
     from routers.brands import router as brands_router
@@ -321,6 +322,7 @@ def client():
                     BeliAmanProfile.__table__,
                     StoreMembership.__table__,
                     MidtransPaymentLink.__table__,
+                    DuitkuInvoice.__table__,
                 ],
                 checkfirst=True,
             )
@@ -733,6 +735,37 @@ def test_midtrans_outstanding_link_blocks_configuration_changes(client, global_m
     assert _put(tc, "antarestar", {"payment_provider": "midtrans",
         "midtrans_environment": "sandbox"}).status_code == 200
     assert asyncio.run(fetch_brand("antarestar")).payment_provider == "midtrans"
+
+
+def test_duitku_selection_needs_platform_config_and_open_invoice_blocks_switch(client, monkeypatch):
+    import asyncio
+    from datetime import datetime, timedelta, timezone
+    from config import settings
+    from models.duitku_invoice import DuitkuInvoice
+
+    tc, Session, seed, fetch_brand, _ = client
+    asyncio.run(seed())
+    monkeypatch.setattr(settings, "duitku_merchant_code", "")
+    assert _put(tc, "antarestar", {"payment_provider": "duitku"}).status_code == 422
+    monkeypatch.setattr(settings, "duitku_merchant_code", "DS1234")
+    monkeypatch.setattr(settings, "duitku_api_key", "platform-key")
+    response = _put(tc, "antarestar", {"payment_provider": "duitku"})
+    assert response.status_code == 200 and response.json()["payment_provider"] == "duitku"
+    assert "platform-key" not in tc.get("/api/v1/brands/antarestar/payouts").text
+    brand = asyncio.run(fetch_brand("antarestar"))
+
+    async def reserve(expires_in):
+        async with Session() as db:
+            db.add(DuitkuInvoice(brand_id=brand.id, order_id=f"o-{expires_in}", reference=f"dk-{expires_in}",
+                                 amount_idr=150000, environment="sandbox", status="ready",
+                                 expires_at=datetime.now(timezone.utc) + timedelta(minutes=expires_in)))
+            await db.commit()
+    asyncio.run(reserve(-5))  # expired, never paid: no longer blocks
+    assert _put(tc, "antarestar", {"payment_provider": "xendit"}).status_code == 200
+    assert _put(tc, "antarestar", {"payment_provider": "duitku"}).status_code == 200
+    asyncio.run(reserve(30))  # still payable
+    assert _put(tc, "antarestar", {"payment_provider": "xendit"}).status_code == 409
+    assert asyncio.run(fetch_brand("antarestar")).payment_provider == "duitku"
 
 
 def test_active_account_survives_other_puts(client):

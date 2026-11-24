@@ -121,6 +121,7 @@ _INBOUND = {
     ("POST", "/webhooks/sento/remit"): ("sento", "remit"),
     ("POST", "/webhooks/oy/invoice"): ("oy", "invoice"),
     ("POST", "/webhooks/midtrans"): ("midtrans", "notification"),
+    ("POST", "/webhooks/duitku"): ("duitku", "callback"),
     ("POST", "/webhooks/biteship/tracking"): ("biteship", "tracking"),
     ("POST", "/webhooks/jubelio"): ("jubelio", "webhook"),
     ("POST", "/api/v1/partner/orders"): ("partner", "register_order"),

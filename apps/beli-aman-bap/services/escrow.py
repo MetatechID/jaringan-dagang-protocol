@@ -31,6 +31,9 @@ from services.sento_client import SentoError
 from services.xendit_client import XenditError
 from services.xendit_disbursements import DisbursementSkipped
 
+# Hosted collection only: release / refund are recorded for ops to do by hand.
+HOSTED_MANUAL = {"midtrans", "duitku"}
+
 
 class ReleaseFailed(Exception):
     """Provider initiation failed; the order must not be marked released."""
@@ -138,13 +141,14 @@ async def release(
     brand = brand_q.scalar_one_or_none()
     provider = (brand.payment_provider if brand is not None else "xendit") or "xendit"
     snapshot_provider = (order.payment_method_snapshot or {}).get("payment_provider")
-    if provider == "midtrans" or snapshot_provider == "midtrans":
-        # Midtrans has no payout API we use: the escrow is released and the row
+    if provider in HOSTED_MANUAL or snapshot_provider in HOSTED_MANUAL:
+        # Midtrans / Duitku: no payout API we use: the escrow is released and the row
         # stays PENDING with no external_ref, like a brand without a payout
         # account (step 4 above). Ops transfers by hand, then completes the row.
-        entry.description = f"{entry.description} — manual payout (no automatic Midtrans disbursement)"
+        which = snapshot_provider if snapshot_provider in HOSTED_MANUAL else provider
+        entry.description = f"{entry.description} — manual payout (no automatic {which.title()} disbursement)"
         await db.commit()
-        _LOG.info("Midtrans release for order %s recorded for manual payout", order_id)
+        _LOG.info("%s release for order %s recorded for manual payout", which, order_id)
         return entry
     if provider == "dipay":
         entry.partner_ref = snap_ref("r", str(entry.id))
@@ -252,8 +256,8 @@ async def refund(
     brand_q = await db.execute(select(Brand).where(Brand.id == order.brand_id))
     brand = brand_q.scalar_one_or_none()
     provider = (brand.payment_provider if brand is not None else "xendit") or "xendit"
-    if (order.payment_method_snapshot or {}).get("payment_provider") == "midtrans":
-        provider = "midtrans"
+    if (order.payment_method_snapshot or {}).get("payment_provider") in HOSTED_MANUAL:
+        provider = order.payment_method_snapshot["payment_provider"]
     if provider == "dipay":
         entry.status = EscrowEntryStatus.FAILED
         entry.description = f"{entry.description} — manual Dipay refund required"

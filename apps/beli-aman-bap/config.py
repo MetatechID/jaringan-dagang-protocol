@@ -158,6 +158,17 @@ class Settings(BaseSettings):
     # (Settings → Access Keys → Signature Secret Key). Empty = server key.
     midtrans_signature_key: str = ""
 
+    # Server-only Duitku Pop project (one per deployment, never per brand).
+    # All of merchant code + API key or Duitku is unavailable. The callback URL
+    # is sent on every invoice: {duitku_callback_base_url}/webhooks/duitku.
+    duitku_merchant_code: str = ""
+    duitku_api_key: str = ""
+    duitku_environment: str = "sandbox"
+    duitku_callback_base_url: str = "https://api.beli-aman.metatech.id"
+    # Pop requires a payer email and a return URL; used when the buyer has none.
+    duitku_customer_email: str = ""
+    duitku_return_url: str = "https://www.beliaman.com/"
+
     # --- Dipay (https://api-docs.dipay.id/) — SNAP v2.1 ---
     # Base URL for Dipay's SNAP v2.1 HTTP API. Default is the demo
     # (https://api-b2x-demo.dipay.id/snap/v2.1); prod overrides via

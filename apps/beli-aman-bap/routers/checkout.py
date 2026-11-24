@@ -99,10 +99,11 @@ async def confirm_cart(
 
     reject_nonlocal_demo_invoice(cart.invoice_id, cart.qr_image_url)
     if cart.status == CartStatus.CONFIRMED:
-        if cart.invoice_provider == "midtrans" and not cart.qr_image_url:
-            from services import midtrans_invoices
+        if cart.invoice_provider in {"midtrans", "duitku"} and not cart.qr_image_url:
+            from services import duitku_invoices, midtrans_invoices
+            mod = midtrans_invoices if cart.invoice_provider == "midtrans" else duitku_invoices
             async with async_session() as reservation_db:
-                await midtrans_invoices.create_invoice_for_cart(db, cart, reservation_db=reservation_db)
+                await mod.create_invoice_for_cart(db, cart, reservation_db=reservation_db)
         # Idempotent — return the existing handle.
         return ConfirmOut(
             cart_id=cart.id,
@@ -131,7 +132,13 @@ async def confirm_cart(
             resolve_config(brand, settings)
         except ValueError:
             raise HTTPException(409, "Invalid Midtrans configuration") from None
-    if provider not in {"dipay", "midtrans"}:
+    if provider == "duitku":
+        from services.duitku_client import resolve_config as duitku_config
+        try:
+            duitku_config(settings)
+        except ValueError:
+            raise HTTPException(409, "Invalid Duitku configuration") from None
+    if provider not in {"dipay", "midtrans", "duitku"}:
         invoice_mock_mode(provider if provider in {"oy", "sento"} else "xendit", brand)
 
     quote_token = body.quote_token or cart.quote_token
@@ -175,11 +182,13 @@ async def confirm_cart(
             from services import sento_invoices as _invoice_mod
         elif provider == "midtrans":
             from services import midtrans_invoices as _invoice_mod
+        elif provider == "duitku":
+            from services import duitku_invoices as _invoice_mod
         elif provider == "dipay":
             from services import dipay_invoices as _invoice_mod
         else:
             _invoice_mod = xendit_invoices
-        if provider in {"dipay", "midtrans"}:
+        if provider in {"dipay", "midtrans", "duitku"}:
             async with async_session() as reservation_db:
                 await _invoice_mod.create_invoice_for_cart(
                     db, cart, reservation_db=reservation_db,

@@ -10,6 +10,7 @@ from .address import Address
 from .payment_method import PaymentMethod
 from .brand import Brand
 from .midtrans_payment import MidtransPaymentLink, MidtransPaymentAttempt
+from .duitku_invoice import DuitkuInvoice
 from .partner_order import PartnerOrder, PartnerOrderStatus
 from .partner_exchange import PartnerExchange
 from .obs_span import ObsSpan
