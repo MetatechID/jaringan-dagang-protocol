@@ -414,8 +414,6 @@ class TestQrisCallbackPartnerOrder:
         assert resp.json() == {"responseCode": "4045213", "responseMessage": "Invalid Amount"}
 
     def test_expired_flips_pending_partner_order(self, monkeypatch, client):
-        from services import partner_orders as po_mod
-
         client_, app = client
         brand = StubBrand()
         p_order = self._make_order(id="po-1", status="pending")
@@ -423,7 +421,7 @@ class TestQrisCallbackPartnerOrder:
         _stub_resolve(monkeypatch, brand=brand, partner_order=p_order)
         _stub_query_qris(monkeypatch, returns={"latestTransactionStatus": "05"})
 
-        async def fake_expired(order):
+        async def fake_expired(_db, order):
             order.status = "expired"
             return order
         monkeypatch.setattr(

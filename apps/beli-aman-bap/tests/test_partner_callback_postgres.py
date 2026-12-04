@@ -31,7 +31,7 @@ from models.brand import Brand  # noqa: E402
 from models.partner_exchange import PartnerExchange  # noqa: E402
 from models.partner_order import PartnerOrder  # noqa: E402
 from routers import brands, webhooks_xendit  # noqa: E402
-from services import partner_webhook  # noqa: E402
+from services import partner_orders, partner_webhook  # noqa: E402
 from services.partner_exchange import dispose_evidence_engine  # noqa: E402
 
 _ADMIN_TOKEN = "postgres-callback-admin-fixture"
@@ -420,5 +420,128 @@ def test_manual_retry_history_leases_and_bounded_history(monkeypatch):
             assert [item["id"] for item in result["attempts"]] == [
                 f"00000000-0000-0000-0000-{index:012d}" for index in range(50, 0, -1)
             ]
+
+    asyncio.run(_run_disposed(scenario()))
+
+
+def test_shutdown_persists_acknowledged_callback_without_audit(monkeypatch):
+    async def scenario():
+        await _assert_disposable_db_url()
+        brand = await _seed_brand(bpp_id=f"shutdown-{uuid.uuid4().hex}")
+        paid = await _seed_order(brand, status="paid")
+        monkeypatch.setattr(settings, "admin_token", _ADMIN_TOKEN)
+        reading = asyncio.Event()
+        calls = []
+
+        class BlockingStream(_Stream):
+            async def __aiter__(self):
+                reading.set()
+                await asyncio.Future()
+                yield self.body
+
+        stream = BlockingStream(b"{}")
+
+        async def transport(request):
+            calls.append(request.method)
+            return httpx.Response(200, stream=stream)
+
+        _patch_network(monkeypatch, transport)
+        path = f"/api/v1/brands/internal/partner-integration/orders/{paid.id}/callback"
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=_app()), base_url="http://test",
+            headers={"X-Admin-Token": _ADMIN_TOKEN}, params={"bpp_id": brand.bpp_id},
+        ) as client:
+            try:
+                assert (await client.post(f"{path}/retry")).status_code == 202
+                await asyncio.wait_for(reading.wait(), 2)
+            finally:
+                await asyncio.wait_for(partner_webhook.stop_partner_paid_tasks(), 5)
+            assert stream.closed
+            await _assert_delivered_order(paid)
+            assert await _rows(paid.id) == []
+            history = await client.get(f"{path}/history")
+            assert history.status_code == 200
+            assert history.json()["state"] == "delivered" and history.json()["attempts"] == []
+            denied = await client.post(f"{path}/retry")
+            assert denied.status_code == 409 and denied.json() == {"detail": "callback_already_delivered"}
+            assert calls == ["POST"]
+
+    asyncio.run(_run_disposed(scenario()))
+
+
+async def _assert_delivered_order(paid):
+    async with async_session() as db:
+        current = await db.get(PartnerOrder, paid.id)
+        assert current.status == "paid" and current.paid_at == paid.paid_at
+        assert current.callback_delivered_at is not None
+        assert current.callback_delivery_id is None and current.callback_lease_until is None
+
+
+def test_shutdown_waits_for_started_success_finalization(monkeypatch):
+    async def scenario():
+        await _assert_disposable_db_url()
+        paid = await _seed_order(await _seed_brand(), status="paid")
+        started, release = asyncio.Event(), asyncio.Event()
+        finalize = partner_webhook._finalize_delivery
+
+        async def gated_finalize(*args, **kwargs):
+            started.set()
+            await release.wait()
+            await finalize(*args, **kwargs)
+
+        async def transport(_request):
+            return await _response(200)
+
+        _patch_network(monkeypatch, transport)
+        monkeypatch.setattr(partner_webhook, "_finalize_delivery", gated_finalize)
+        partner_webhook.schedule_partner_paid(paid.id)
+        shutdown = None
+        try:
+            await asyncio.wait_for(started.wait(), 2)
+            worker, = partner_webhook._pending_partner_paid
+            shutdown = asyncio.create_task(partner_webhook.stop_partner_paid_tasks())
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(asyncio.shield(shutdown), 0.05)
+            assert worker.cancelling()
+        finally:
+            release.set()
+            await asyncio.wait_for(shutdown or partner_webhook.stop_partner_paid_tasks(), 5)
+        assert worker.cancelled()
+        await _assert_delivered_order(paid)
+
+    asyncio.run(_run_disposed(scenario()))
+
+
+def test_stale_expiry_cannot_overwrite_committed_payment():
+    async def scenario():
+        await _assert_disposable_db_url()
+        brand = await _seed_brand()
+        pending = await _seed_order(brand)
+        async with async_session() as expiry_db:
+            stale = await expiry_db.get(PartnerOrder, pending.id)
+            assert stale.status == "pending"
+            async with async_session() as payment_db:
+                paid = await payment_db.get(PartnerOrder, pending.id)
+                await partner_orders.mark_partner_order_paid(order=paid, invoice_id=paid.invoice_id)
+                await payment_db.commit()
+            result = await partner_orders.mark_partner_order_expired(expiry_db, stale)
+            assert result.status == "paid" and result.paid_at == paid.paid_at
+            await expiry_db.commit()
+
+        async with async_session() as db:
+            current = await db.get(PartnerOrder, pending.id)
+            assert current.status == "paid" and current.paid_at == paid.paid_at
+            delivery_id, denial = await partner_webhook.reserve_delivery(db, order_id=pending.id)
+            assert delivery_id and denial is None
+            await db.commit()
+
+        unpaid = await _seed_order(brand)
+        async with async_session() as db:
+            current = await db.get(PartnerOrder, unpaid.id)
+            result = await partner_orders.mark_partner_order_expired(db, current)
+            assert result.status == "expired" and result.paid_at is None
+            await db.commit()
+        async with async_session() as db:
+            assert (await db.get(PartnerOrder, unpaid.id)).status == "expired"
 
     asyncio.run(_run_disposed(scenario()))

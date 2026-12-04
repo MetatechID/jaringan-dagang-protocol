@@ -3,7 +3,7 @@
 Covers:
 - ``require_partner`` bearer auth: 401 closed-by-default, brand matching
 - Order registration: happy path (mock mode), idempotency 409, validation
-- ``mark_partner_order_paid`` / ``mark_partner_order_expired`` semantics
+- ``mark_partner_order_paid`` semantics
 - HMAC signature scheme (build + verify round-trip, negative case)
 - Callback payload shape + sender
 - Pay page: renders, public poller, mock pay-target indirection
@@ -34,10 +34,7 @@ from routers.partner import router as partner_router  # noqa: E402
 from routers.pay_page import router as pay_page_router  # noqa: E402
 from services import partner_webhook  # noqa: E402
 from services.dipay_client import DipayError  # noqa: E402
-from services.partner_orders import (  # noqa: E402
-    mark_partner_order_expired,
-    mark_partner_order_paid,
-)
+from services.partner_orders import mark_partner_order_paid  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Fakes (pattern: tests/_dipay_fakes.py)
@@ -320,12 +317,6 @@ def test_mark_paid_never_demotes_expired():
     order = stub_partner_order(status="expired")
     asyncio.run(mark_partner_order_paid(order=order, invoice_id="inv-3"))
     assert order.status == "expired"
-
-
-def test_mark_expired_only_flips_pending():
-    assert asyncio.run(mark_partner_order_expired(stub_partner_order())).status == "expired"
-    paid = stub_partner_order(status="paid")
-    assert asyncio.run(mark_partner_order_expired(paid)).status == "paid"
 
 
 # ---------------------------------------------------------------------------

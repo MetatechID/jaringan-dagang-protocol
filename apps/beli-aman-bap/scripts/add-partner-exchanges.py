@@ -37,7 +37,8 @@ ORDER_COLUMNS = [
     "ALTER TABLE partner_orders ADD COLUMN IF NOT EXISTS callback_lease_until TIMESTAMPTZ;",
     "ALTER TABLE partner_orders ADD COLUMN IF NOT EXISTS callback_delivered_at TIMESTAMPTZ;",
 ]
-STATEMENTS = [DDL, *COLUMNS, *INDEXES, *ORDER_COLUMNS]
+# Reservations lock partner_orders before reading partner_exchanges.
+STATEMENTS = ["SET LOCAL lock_timeout = '5s';", *ORDER_COLUMNS, DDL, *COLUMNS, *INDEXES]
 
 
 async def apply_migration(url):

@@ -620,7 +620,7 @@ async def _handle_expired(
     """``05`` (expired) callback — mark the cart / partner order expired if
     matched. Orders aren't touched here; expired orders simply stay unpaid."""
     if partner_order is not None and partner_order.status == PartnerOrderStatus.PENDING:
-        p_order = await partner_orders.mark_partner_order_expired(partner_order)
+        p_order = await partner_orders.mark_partner_order_expired(db, partner_order)
         await db.commit()
         return {
             "responseCode": "2005200",

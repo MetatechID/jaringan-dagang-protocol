@@ -24,6 +24,7 @@ import re
 import time
 import uuid
 from asyncio import sleep
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 from urllib.parse import unquote_plus, urlsplit
@@ -171,7 +172,8 @@ def _classify(status: int | None, failure: Exception | None) -> tuple[bool, bool
 async def send_payment_callback(*, url: str, secret: str, payload: dict,
                                 brand_id: str | None = None, partner_order_id: str | None = None,
                                 invoice_provider: str | None = None,
-                                delivery_id: str | None = None) -> bool:
+                                delivery_id: str | None = None,
+                                on_acknowledged: Callable[[], None] | None = None) -> bool:
     """POST one stable signed business event, retaining bounded evidence per attempt."""
     body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
     delivery_id = delivery_id or str(uuid.uuid4())
@@ -219,6 +221,8 @@ async def send_payment_callback(*, url: str, secret: str, payload: dict,
                 response = await transport.handle_async_request(request)
                 status = response.status_code
                 try:
+                    if on_acknowledged is not None and 200 <= status < 300:
+                        on_acknowledged()
                     safe_headers = _response_headers(response.headers, echo_literals)
                     async with asyncio.timeout_at(deadline):
                         async for chunk in response.aiter_raw():
@@ -284,7 +288,8 @@ async def send_payment_callback(*, url: str, secret: str, payload: dict,
     return False
 
 
-async def notify_partner_paid(order, brand, *, delivery_id: str | None = None) -> bool:
+async def notify_partner_paid(order, brand, *, delivery_id: str | None = None,
+                              on_acknowledged: Callable[[], None] | None = None) -> bool:
     """Fire-and-forget wrapper used from webhook handlers. Signature timing
     uses the payload built at call time (paid_at already stamped)."""
     if not brand.partner_callback_url or not brand.partner_callback_secret:
@@ -297,6 +302,7 @@ async def notify_partner_paid(order, brand, *, delivery_id: str | None = None) -
         payload=payload,
         brand_id=str(brand.id), partner_order_id=str(order.id),
         invoice_provider=order.invoice_provider, delivery_id=delivery_id,
+        on_acknowledged=on_acknowledged,
     )
 
 
@@ -350,6 +356,28 @@ async def reserve_delivery(db: AsyncSession, *, order_id: str,
     return delivery_id, None
 
 
+async def _finalize_delivery(partner_order_id: str, claimed_id: str, *, delivered: bool) -> None:
+    from database import async_session
+
+    try:
+        async with asyncio.timeout(2.0):
+            async with async_session() as session:
+                values = {
+                    "callback_delivery_id": None,
+                    "callback_lease_until": None,
+                    "updated_at": PartnerOrder.updated_at,
+                }
+                if delivered:
+                    values["callback_delivered_at"] = func.clock_timestamp()
+                await session.execute(update(PartnerOrder).where(
+                    PartnerOrder.id == partner_order_id,
+                    PartnerOrder.callback_delivery_id == claimed_id,
+                ).values(**values))
+                await session.commit()
+    except Exception:
+        _LOG.warning("partner callback finalization failed delivery_id=%s", claimed_id)
+
+
 async def notify_partner_paid_bg(partner_order_id: str, *, delivery_id: str | None = None) -> None:
     """Deliver from a short-lived claimed lease; never hold a business session over I/O."""
     from database import async_session
@@ -370,6 +398,11 @@ async def notify_partner_paid_bg(partner_order_id: str, *, delivery_id: str | No
             return
 
     delivered = False
+
+    def acknowledge() -> None:
+        nonlocal delivered
+        delivered = True
+
     try:
         async with async_session() as session:
             order = (await session.execute(select(PartnerOrder).where(
@@ -391,32 +424,28 @@ async def notify_partner_paid_bg(partner_order_id: str, *, delivery_id: str | No
             ))
             await session.commit()
 
-        delivered = await notify_partner_paid(order, brand, delivery_id=claimed_id)
+        if await notify_partner_paid(order, brand, delivery_id=claimed_id, on_acknowledged=acknowledge):
+            acknowledge()
     except asyncio.CancelledError:
         raise
     except Exception:
         _LOG.warning("partner callback background failed reason=background_error")
     finally:
         if claimed_id is not None:
-            try:
-                async with asyncio.timeout(2.0):
-                    async with async_session() as session:
-                        values = {
-                            "callback_delivery_id": None,
-                            "callback_lease_until": None,
-                            "updated_at": PartnerOrder.updated_at,
-                        }
-                        if delivered:
-                            values["callback_delivered_at"] = func.clock_timestamp()
-                        await session.execute(update(PartnerOrder).where(
-                            PartnerOrder.id == partner_order_id,
-                            PartnerOrder.callback_delivery_id == claimed_id,
-                        ).values(**values))
-                        await session.commit()
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                _LOG.warning("partner callback finalization failed delivery_id=%s", claimed_id)
+            if delivered:
+                # Keep shutdown waiting for the bounded write, even on repeated cancellation.
+                finalizer = asyncio.create_task(_finalize_delivery(partner_order_id, claimed_id, delivered=True))
+                try:
+                    await asyncio.shield(finalizer)
+                except asyncio.CancelledError:
+                    while not finalizer.done():
+                        try:
+                            await asyncio.shield(finalizer)
+                        except asyncio.CancelledError:
+                            continue
+                    raise
+            else:
+                await _finalize_delivery(partner_order_id, claimed_id, delivered=False)
 
 
 _pending_partner_paid: set[asyncio.Task[None]] = set()
