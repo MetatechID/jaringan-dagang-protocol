@@ -62,5 +62,8 @@ class PartnerOrder(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     expires_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True,
     )
+    callback_delivery_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    callback_lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    callback_delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

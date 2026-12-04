@@ -11,7 +11,6 @@ compare it against ``settings.xendit_webhook_token``.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
@@ -94,7 +93,7 @@ async def _handle_paid(db: AsyncSession, invoice_id: str, external_id: str) -> d
         # Notify the partner out-of-band — background task so a slow/unreachable
         # callback endpoint can't delay the 200 ACK back to Xendit (which would
         # make Xendit retry). Opens its own DB session for the brand lookup.
-        asyncio.create_task(partner_webhook.notify_partner_paid_bg(order.id))
+        partner_webhook.schedule_partner_paid(order.id)
         return {"ok": True, "order_id": order.id, "status": order.status}
 
     if external_id.startswith("order-"):
@@ -148,7 +147,7 @@ async def _handle_expired(db: AsyncSession, invoice_id: str, external_id: str) -
         partner_order_id = external_id[len("partner-"):]
         order = await partner_orders.get_partner_order(db, partner_order_id)
         if order is not None:
-            order = await partner_orders.mark_partner_order_expired(order)
+            order = await partner_orders.mark_partner_order_expired(db, order)
             return {"ok": True, "order_id": order.id, "status": order.status}
     if external_id.startswith("cart-"):
         cart_id = external_id[len("cart-"):]

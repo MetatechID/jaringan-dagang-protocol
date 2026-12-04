@@ -39,7 +39,6 @@ Reference: https://api-docs.dipay.id/ (QRIS MPM / Disbursement).
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 import logging
@@ -521,7 +520,7 @@ async def _handle_paid(
         await db.commit()
         # Notify the partner out-of-band — same pattern as the Xendit
         # receiver: the callback ACK must not wait on the partner endpoint.
-        asyncio.create_task(partner_webhook.notify_partner_paid_bg(p_order.id))
+        partner_webhook.schedule_partner_paid(p_order.id)
         return {
             "responseCode": "2005200",
             "responseMessage": "Request has been processed successfully",
@@ -621,7 +620,7 @@ async def _handle_expired(
     """``05`` (expired) callback — mark the cart / partner order expired if
     matched. Orders aren't touched here; expired orders simply stay unpaid."""
     if partner_order is not None and partner_order.status == PartnerOrderStatus.PENDING:
-        p_order = await partner_orders.mark_partner_order_expired(partner_order)
+        p_order = await partner_orders.mark_partner_order_expired(db, partner_order)
         await db.commit()
         return {
             "responseCode": "2005200",

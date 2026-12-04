@@ -13,7 +13,7 @@ import uuid
 from datetime import datetime, timezone
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.brand import Brand
@@ -124,9 +124,11 @@ async def mark_partner_order_paid(
     return order
 
 
-async def mark_partner_order_expired(order: PartnerOrder) -> PartnerOrder:
-    """Flip pending → expired on the Xendit invoice.expired callback.
-    Paid orders are never demoted."""
-    if order.status == PartnerOrderStatus.PENDING:
-        order.status = PartnerOrderStatus.EXPIRED
+async def mark_partner_order_expired(db: AsyncSession, order: PartnerOrder) -> PartnerOrder:
+    """Expire only a still-pending order and return the persisted state."""
+    await db.execute(update(PartnerOrder).where(
+        PartnerOrder.id == order.id,
+        PartnerOrder.status == PartnerOrderStatus.PENDING,
+    ).values(status=PartnerOrderStatus.EXPIRED).execution_options(synchronize_session=False))
+    await db.refresh(order)
     return order

@@ -25,8 +25,9 @@ import logging
 import re
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth.partner_auth import require_partner
@@ -321,6 +322,37 @@ async def get_public_order_status(
 
 # ---------- Admin (seller dashboard BFF) ----------
 
+async def query_partner_admin_orders(db: AsyncSession, *, brand_id: str | None = None,
+                                     brand_slug: str | None = None, status: str | None = None,
+                                     limit: int = 100, offset: int = 0) -> list[PartnerAdminOrderOut]:
+    limit = max(1, min(limit, 500))
+    stmt = (
+        select(PartnerOrder, Brand.slug)
+        .join(Brand, Brand.id == PartnerOrder.brand_id)
+        .order_by(PartnerOrder.created_at.desc())
+        .offset(max(0, offset))
+        .limit(limit)
+    )
+    if brand_id:
+        stmt = stmt.where(Brand.id == brand_id)
+    if brand_slug:
+        stmt = stmt.where(Brand.slug == brand_slug)
+    if status:
+        stmt = stmt.where(PartnerOrder.status == status)
+    rows = (await db.execute(stmt)).all()
+    return [
+        PartnerAdminOrderOut(
+            id=o.id, brand_slug=slug, external_order_id=o.external_order_id,
+            status=o.status, amount_idr=o.amount_idr, description=o.description,
+            buyer=o.buyer, items=o.items, invoice_provider=o.invoice_provider,
+            invoice_id=o.invoice_id, payment_url=o.payment_url,
+            paid_at=o.paid_at.isoformat() if o.paid_at else None,
+            expires_at=o.expires_at.isoformat() if o.expires_at else None,
+            created_at=o.created_at.isoformat() if o.created_at else None,
+        ) for o, slug in rows
+    ]
+
+
 @router.get("/admin/orders", response_model=list[PartnerAdminOrderOut])
 async def list_partner_orders_admin(
     brand_slug: str | None = None,
@@ -330,45 +362,6 @@ async def list_partner_orders_admin(
     _admin: None = Depends(require_admin_token),
     db: AsyncSession = Depends(get_db),
 ) -> list[PartnerAdminOrderOut]:
-    """Partner-orders list for the seller dashboard, keyed by brand slug.
-
-    Auth is the shared ``X-Admin-Token`` (same credential the dashboard's
-    BFF routes already forward for BAP shipping/label lookups) — the seller
-    dashboard lives in a separate Postgres DB, so it can't query
-    ``partner_orders`` directly. Read-only; no partner key required.
-    """
-    from sqlalchemy import select
-
-    limit = max(1, min(limit, 500))
-    stmt = (
-        select(PartnerOrder, Brand.slug)
-        .join(Brand, Brand.id == PartnerOrder.brand_id)
-        .order_by(PartnerOrder.created_at.desc())
-        .offset(max(0, offset))
-        .limit(limit)
-    )
-    if brand_slug:
-        stmt = stmt.where(Brand.slug == brand_slug)
-    if status:
-        stmt = stmt.where(PartnerOrder.status == status)
-
-    rows = (await db.execute(stmt)).all()
-    return [
-        PartnerAdminOrderOut(
-            id=o.id,
-            brand_slug=slug,
-            external_order_id=o.external_order_id,
-            status=o.status,
-            amount_idr=o.amount_idr,
-            description=o.description,
-            buyer=o.buyer,
-            items=o.items,
-            invoice_provider=o.invoice_provider,
-            invoice_id=o.invoice_id,
-            payment_url=o.payment_url,
-            paid_at=o.paid_at.isoformat() if o.paid_at else None,
-            expires_at=o.expires_at.isoformat() if o.expires_at else None,
-            created_at=o.created_at.isoformat() if o.created_at else None,
-        )
-        for o, slug in rows
-    ]
+    """Token-gated partner-order list for internal dashboard operations."""
+    return await query_partner_admin_orders(db, brand_slug=brand_slug, status=status,
+                                            limit=limit, offset=offset)
