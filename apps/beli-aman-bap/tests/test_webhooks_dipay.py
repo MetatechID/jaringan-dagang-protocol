@@ -332,11 +332,11 @@ class TestQrisCallbackPartnerOrder:
         )
 
     def _stub_notify_bg(self, monkeypatch, captured=None):
-        async def fake_bg(order_id):
+        def fake_schedule(order_id):
             if captured is not None:
                 captured.setdefault("bg_order_ids", []).append(order_id)
         monkeypatch.setattr(
-            "routers.webhooks_dipay.partner_webhook.notify_partner_paid_bg", fake_bg
+            "routers.webhooks_dipay.partner_webhook.schedule_partner_paid", fake_schedule
         )
 
     def test_paid_flips_partner_order_and_schedules_callback(self, monkeypatch, client):

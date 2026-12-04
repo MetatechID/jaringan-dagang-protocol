@@ -18,6 +18,7 @@ from .dispute import Dispute, DisputeStatus, DisputeReason
 from .order_rating import OrderRating
 from .storefront_event import StorefrontEvent
 from .beckn_logs import BecknInboundLog, BecknOutboundLog
+from .partner_exchange import PartnerExchange
 from .store_membership import StoreMembership, StoreRole
 from .storefront_integration import StorefrontIntegration
 from .mirror import (
@@ -56,6 +57,7 @@ __all__ = [
     "OrderRating",
     "StorefrontEvent",
     "BecknInboundLog",
+    "PartnerExchange",
     "BecknOutboundLog",
     "StoreMembership",
     "StoreRole",

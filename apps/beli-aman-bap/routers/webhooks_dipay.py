@@ -39,7 +39,6 @@ Reference: https://api-docs.dipay.id/ (QRIS MPM / Disbursement).
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 import logging
@@ -521,7 +520,7 @@ async def _handle_paid(
         await db.commit()
         # Notify the partner out-of-band — same pattern as the Xendit
         # receiver: the callback ACK must not wait on the partner endpoint.
-        asyncio.create_task(partner_webhook.notify_partner_paid_bg(p_order.id))
+        partner_webhook.schedule_partner_paid(p_order.id)
         return {
             "responseCode": "2005200",
             "responseMessage": "Request has been processed successfully",

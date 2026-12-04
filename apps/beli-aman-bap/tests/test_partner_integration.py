@@ -371,11 +371,7 @@ def test_callback_payload_shape():
 def test_send_payment_callback_success(monkeypatch):
     posted = {}
 
-    class FakeResp:
-        status_code = 200
-
-        async def aclose(self):
-            pass
+    import httpx
 
     class FakeClient:
         def __init__(self, *a, **k):
@@ -391,10 +387,15 @@ def test_send_payment_callback_success(monkeypatch):
             posted["url"] = str(request.url)
             posted["headers"] = request.headers
             posted["body"] = request.content
-            return FakeResp()
+            return httpx.Response(200, headers={"Content-Length": "0"}, stream=httpx.ByteStream(b""))
+
 
     monkeypatch.setattr(partner_webhook, "CallbackTransport", FakeClient)
 
+    async def collect(_record):
+        return None
+
+    monkeypatch.setattr(partner_webhook, "write_exchange", collect)
     ok = partner_webhook.send_payment_callback(
         url="https://consumerland.id/api/tickets/webhooks/oito",
         secret="cl-callback-secret-456",

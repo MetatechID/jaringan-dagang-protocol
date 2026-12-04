@@ -3,24 +3,28 @@
 from __future__ import annotations
 
 from typing import Literal
+from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config import settings
 from database import get_db
 from deps import get_current_profile, require_admin_token
 from models.brand import Brand
+from models.partner_exchange import PartnerExchange
+from models.partner_order import PartnerOrder
 from models.payout_bank_account import PayoutBankAccount
 from models.profile import BeliAmanProfile
 from models.store_membership import StoreMembership
 from services import bank_codes
 from services import catalog as catalog_service
+from services import partner_webhook
+from routers.partner import PartnerAdminOrderOut, query_partner_admin_orders
 
 router = APIRouter(prefix="/api/v1/brands", tags=["brands"])
 
@@ -114,6 +118,111 @@ async def reveal_partner_integration(
     for field in body.fields:
         result[field] = getattr(brand, secret_columns[field]) or None
     return result
+
+
+class CallbackAttemptOut(BaseModel):
+    id: str
+    delivery_id: str | None = None
+    attempt: int | None = None
+    started_at: str
+    duration_ms: int | None = None
+    status: int | None = None
+    error: Literal["non_2xx", "timeout", "transport_error", "dns_timeout", "dns_failed", "dns_empty",
+                   "destination_rejected", "response_capture_incomplete", "unexpected_error"] | None = None
+
+
+class CallbackHistoryOut(BaseModel):
+    state: Literal["not_paid", "delivered", "in_progress", "not_configured", "ready"]
+    attempts: list[CallbackAttemptOut]
+    has_more: bool
+
+
+class CallbackRetryOut(BaseModel):
+    delivery_id: UUID
+
+
+@_internal_router.get("/orders", response_model=list[PartnerAdminOrderOut])
+async def list_store_partner_orders(
+    bpp_id: str = Query(..., min_length=1),
+    status: Literal["pending", "paid", "expired"] | None = None,
+    limit: int = Query(100, ge=1, le=500),
+    db: AsyncSession = Depends(get_db),
+) -> list[PartnerAdminOrderOut]:
+    try:
+        brand = await _partner_brand(db, bpp_id)
+    except HTTPException as exc:
+        if exc.status_code == 404:
+            return []
+        raise
+    return await query_partner_admin_orders(db, brand_id=brand.id, status=status, limit=limit)
+
+
+async def _owned_callback_order(db: AsyncSession, *, order_id: str, brand: Brand) -> PartnerOrder:
+    order = (await db.execute(select(PartnerOrder).where(
+        PartnerOrder.id == order_id, PartnerOrder.brand_id == brand.id,
+    ))).scalar_one_or_none()
+    if order is None:
+        raise HTTPException(404, "order_not_found")
+    return order
+
+
+@_internal_router.get("/orders/{order_id}/callback/history", response_model=CallbackHistoryOut)
+async def get_partner_callback_history(
+    order_id: str = Path(..., pattern=r"^[A-Za-z0-9_-]{1,36}$"),
+    bpp_id: str = Query(..., min_length=1),
+    db: AsyncSession = Depends(get_db),
+) -> CallbackHistoryOut:
+    try:
+        brand = await _partner_brand(db, bpp_id)
+    except HTTPException as exc:
+        if exc.status_code == 404:
+            raise HTTPException(404, "order_not_found") from None
+        raise
+    order = await _owned_callback_order(db, order_id=order_id, brand=brand)
+    now = await db.scalar(select(func.clock_timestamp()))
+    state = await partner_webhook.callback_state(db, order=order, brand=brand, now=now)
+    rows = (await db.execute(select(
+        PartnerExchange.id, PartnerExchange.delivery_id, PartnerExchange.attempt,
+        PartnerExchange.started_at, PartnerExchange.duration_ms, PartnerExchange.status,
+        PartnerExchange.error,
+    ).where(
+        PartnerExchange.brand_id == brand.id,
+        PartnerExchange.partner_order_id == order.id,
+        PartnerExchange.direction == "outbound",
+        PartnerExchange.integration == "partner",
+        PartnerExchange.operation == "payment.paid",
+    ).order_by(PartnerExchange.started_at.desc(), PartnerExchange.id.desc()).limit(51))).all()
+    valid_errors = {"non_2xx", "timeout", "transport_error", "dns_timeout", "dns_failed", "dns_empty",
+                    "destination_rejected", "response_capture_incomplete", "unexpected_error"}
+    attempts = [CallbackAttemptOut(
+        id=str(row.id), delivery_id=row.delivery_id, attempt=row.attempt,
+        started_at=row.started_at.isoformat(), duration_ms=row.duration_ms, status=row.status,
+        error=row.error if row.error in valid_errors else ("unexpected_error" if row.error else None),
+    ) for row in rows[:50]]
+    return CallbackHistoryOut(state=state, attempts=attempts, has_more=len(rows) > 50)
+
+
+@_internal_router.post("/orders/{order_id}/callback/retry", response_model=CallbackRetryOut, status_code=202)
+async def retry_partner_callback(
+    request: Request,
+    order_id: str = Path(..., pattern=r"^[A-Za-z0-9_-]{1,36}$"),
+    bpp_id: str = Query(..., min_length=1),
+    db: AsyncSession = Depends(get_db),
+) -> CallbackRetryOut:
+    if await request.body():
+        raise HTTPException(422, "Invalid request")
+    try:
+        brand = await _partner_brand(db, bpp_id)
+    except HTTPException as exc:
+        if exc.status_code == 404:
+            raise HTTPException(404, "order_not_found") from None
+        raise
+    delivery_id, denial = await partner_webhook.reserve_delivery(db, order_id=order_id, brand_id=brand.id)
+    if denial:
+        raise HTTPException(404 if denial == "order_not_found" else 409, denial)
+    await db.commit()
+    partner_webhook.schedule_partner_paid(order_id, delivery_id=delivery_id)
+    return CallbackRetryOut(delivery_id=delivery_id)
 
 
 class PartnerIntegrationCallbackIn(BaseModel):

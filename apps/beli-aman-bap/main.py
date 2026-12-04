@@ -105,6 +105,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     if puller_task is not None:
         puller_task.cancel()
+    from services.partner_exchange import dispose_evidence_engine
+    from services.partner_webhook import stop_partner_paid_tasks
+    await stop_partner_paid_tasks()
+    try:
+        await dispose_evidence_engine()
+    except Exception:
+        pass
     try:
         await engine.dispose()
     except Exception:
